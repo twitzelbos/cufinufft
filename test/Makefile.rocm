@@ -1,0 +1,142 @@
+# ROCFINUFFT Test Suite Makefile
+# Adapted from cuFINUFFT test suite for ROCm/HIP
+
+# ROCm installation path
+ROCM_PATH ?= /opt/rocm
+
+# HIP compiler
+HIPCC = $(ROCM_PATH)/bin/hipcc
+
+# Architecture targeting - support multiple AMD GPU architectures
+HIPARCH ?= --amdgpu-target=gfx900 \
+           --amdgpu-target=gfx906 \
+           --amdgpu-target=gfx908 \
+           --amdgpu-target=gfx90a \
+           --amdgpu-target=gfx1030 \
+           --amdgpu-target=gfx1100
+
+# Precision (single or double)
+PREC ?= SINGLE
+
+# Set precision-specific variables
+ifeq ($(PREC),SINGLE)
+    ROCFFT_TYPE = rocfft_transform_type_complex_forward
+    ROCFFT_PRECISION = rocfft_precision_single
+else
+    ROCFFT_TYPE = rocfft_transform_type_complex_forward  
+    ROCFFT_PRECISION = rocfft_precision_double
+endif
+
+# Compiler flags
+HIPFLAGS = -std=c++14 -O3 $(HIPARCH) -D$(PREC) -DROCFFT_TRANSFORM_TYPE=$(ROCFFT_TYPE)
+HIPFLAGS += -I$(ROCM_PATH)/include -I../include -I../src -I../contrib
+
+# Library paths and linking
+LIBS = -L$(ROCM_PATH)/lib -lhip -lrocfft -lrocprim
+LIBS += -lm -lstdc++
+
+# Source directory
+SRCDIR = ..
+
+# Test executables for 1D
+TEST1D = rocfinufft1d1_test rocfinufft1d2_test
+
+# Test executables for 2D  
+TEST2D = rocfinufft2d1_test rocfinufft2d2_test
+
+# Test executables for 3D
+TEST3D = rocfinufft3d1_test
+
+# Kernel-specific tests
+TESTKERNEL = spread1d_test
+
+# All test targets
+TESTS = $(TEST1D) $(TEST2D) $(TEST3D) $(TESTKERNEL)
+
+.PHONY: all clean test1d test2d test3d testkernel
+
+all: $(TESTS)
+
+# 1D tests
+rocfinufft1d1_test: rocfinufft1d1_test.hip
+	$(HIPCC) $(HIPFLAGS) $< -o $@ $(LIBS)
+
+rocfinufft1d2_test: rocfinufft1d2_test.hip  
+	$(HIPCC) $(HIPFLAGS) $< -o $@ $(LIBS)
+
+# 2D tests
+rocfinufft2d1_test: rocfinufft2d1_test.hip
+	$(HIPCC) $(HIPFLAGS) $< -o $@ $(LIBS)
+
+rocfinufft2d2_test: rocfinufft2d2_test.hip
+	$(HIPCC) $(HIPFLAGS) $< -o $@ $(LIBS)
+
+# 3D tests
+rocfinufft3d1_test: rocfinufft3d1_test.hip
+	$(HIPCC) $(HIPFLAGS) $< -o $@ $(LIBS)
+
+# Kernel tests
+spread1d_test: spread1d_test.hip
+	$(HIPCC) $(HIPFLAGS) $< -o $@ $(LIBS)
+
+# Test categories
+test1d: $(TEST1D)
+	@echo "Running 1D tests..."
+	./rocfinufft1d1_test 1 1024
+	./rocfinufft1d2_test 1 1024
+
+test2d: $(TEST2D) 
+	@echo "Running 2D tests..."
+	./rocfinufft2d1_test 1 64 64
+	./rocfinufft2d2_test 1 64 64
+
+test3d: $(TEST3D)
+	@echo "Running 3D tests..."  
+	./rocfinufft3d1_test 1 32 32 32
+
+testkernel: $(TESTKERNEL)
+	@echo "Running kernel tests..."
+	./spread1d_test 1 0 1024
+
+# Quick validation test
+quicktest: rocfinufft1d1_test rocfinufft2d1_test
+	@echo "Running quick validation tests..."
+	./rocfinufft1d1_test 1 256
+	./rocfinufft2d1_test 1 32 32
+
+# Performance test
+perftest: all
+	@echo "Running performance tests..."
+	@echo "1D Performance Test:"
+	./rocfinufft1d1_test 1 1048576
+	@echo "2D Performance Test:"  
+	./rocfinufft2d1_test 1 512 512
+	@echo "3D Performance Test:"
+	./rocfinufft3d1_test 1 128 128 128
+
+clean:
+	rm -f $(TESTS) *.o
+
+# Help target
+help:
+	@echo "ROCFINUFFT Test Suite Makefile"
+	@echo ""
+	@echo "Targets:"
+	@echo "  all        - Build all tests"
+	@echo "  test1d     - Build and run 1D tests"
+	@echo "  test2d     - Build and run 2D tests" 
+	@echo "  test3d     - Build and run 3D tests"
+	@echo "  testkernel - Build and run kernel tests"
+	@echo "  quicktest  - Quick validation test"
+	@echo "  perftest   - Performance benchmarks"
+	@echo "  clean      - Clean build files"
+	@echo ""
+	@echo "Variables:"
+	@echo "  PREC       - Precision (SINGLE or DOUBLE, default: SINGLE)"
+	@echo "  ROCM_PATH  - ROCm installation path (default: /opt/rocm)"
+	@echo "  HIPARCH    - Target GPU architectures (default: gfx900-gfx1100)"
+	@echo ""
+	@echo "Example usage:"
+	@echo "  make quicktest"
+	@echo "  make test1d PREC=DOUBLE"
+	@echo "  make perftest HIPARCH='--amdgpu-target=gfx1100'"

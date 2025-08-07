@@ -1,0 +1,158 @@
+# ROCFINUFFT Makefile for ROCm/HIP port
+
+# Load site-specific setting -- controlled using environment variable `site`:
+# eg.  make site=nersc_cori
+ifdef site
+    $(info detected site: $(site))
+    -include sites/make.inc.$(site)
+endif
+
+# Load architecture-specific settings -- controlled using the environment
+# variable `target`: eg. make target=power9
+ifdef target
+    $(info detected target: $(target))
+    -include targets/make.inc.$(target)
+endif
+
+CC   ?= gcc
+CXX  ?= g++
+HIPCC ?= hipcc
+
+# ROCm architecture settings - replace CUDA NVARCH with ROCm equivalents
+HIPARCH ?= --amdgpu-target=gfx900 \
+	   --amdgpu-target=gfx906 \
+	   --amdgpu-target=gfx908 \
+	   --amdgpu-target=gfx90a \
+	   --amdgpu-target=gfx1030 \
+	   --amdgpu-target=gfx1100
+
+CFLAGS    ?= -fPIC -O3 -funroll-loops -march=native
+CXXFLAGS  ?= $(CFLAGS) -std=c++14
+HIPCCFLAGS ?= -std=c++14 -O3 $(HIPARCH) -fgpu-rdc \
+	      -Xcompiler "$(CXXFLAGS)"
+
+# For debugging, tell hipcc to add symbols to host and device code respectively,
+#HIPCCFLAGS+= -g -G
+# and enable rocfinufft internal flags.
+#HIPCCFLAGS+= -DINFO -DDEBUG -DRESULT -DTIME
+
+# ROCm Related build dependencies -- the user can overwrite ROCM_ROOT using the
+# ROCM_DIR environment variable. If neither (ROCM_ROOT, nor ROCM_DIR) is set,
+# ROCM_ROOT defaults to /opt/rocm
+ifeq ($(ROCM_DIR),)
+    ROCM_ROOT ?= /opt/rocm
+else
+    ROCM_ROOT := $(ROCM_DIR)
+endif
+
+# Common includes
+INC += -I$(ROCM_ROOT)/include -I$(ROCM_ROOT)/include/hip -I$(ROCM_ROOT)/include/rocfft -Icontrib/hip_samples
+
+# HIPCC-specific libs
+HIPCC_LIBS_PATH += -L$(ROCM_ROOT)/lib
+ifdef FFTW_DIR
+    HIPCC_LIBS_PATH += -L$(FFTW_DIR)
+endif
+
+LIBS += -lm -lhip -lrocfft
+
+#############################################################
+# Allow the user to override any variable above this point. #
+-include make.inc
+
+# Include header files
+INC += -I include
+
+LIBNAME=librocfinufft
+DYNAMICLIB=lib/$(LIBNAME).so
+STATICLIB=lib-static/$(LIBNAME).a
+
+BINDIR=bin
+
+HEADERS = include/rocfinufft.h src/hipdeconvolve.h src/memtransfer.h src/common.h \
+	  include/profile.h src/hipspreadinterp.h include/rocfinufft_eitherprec.h \
+	  include/rocfinufft_errors.h
+CONTRIBOBJS=contrib/dirft2d.o contrib/common.o contrib/spreadinterp.o contrib/utils_fp.o
+
+# We create three collections of objects:
+#  Double (_64), Single (_32), and floating point agnostic (no suffix)
+
+ROCFINUFFTOBJS=src/precision_independent.o src/profile.o contrib/legendre_rule_fast.o contrib/utils.o
+ROCFINUFFTOBJS_64=src/1d/spreadinterp1d.o src/1d/rocfinufft1d.o \
+	src/1d/spread1d_wrapper.o src/1d/interp1d_wrapper.o \
+	src/2d/spreadinterp2d.o src/2d/rocfinufft2d.o \
+	src/2d/spread2d_wrapper.o src/2d/spread2d_wrapper_paul.o \
+	src/2d/interp2d_wrapper.o src/memtransfer_wrapper.o \
+	src/deconvolve_wrapper.o src/rocfinufft.o src/common.o \
+	src/3d/spreadinterp3d.o src/3d/spread3d_wrapper.o \
+	src/3d/interp3d_wrapper.o src/3d/rocfinufft3d.o \
+	$(CONTRIBOBJS)
+ROCFINUFFTOBJS_32=$(ROCFINUFFTOBJS_64:%.o=%_32.o)
+
+%_32.o: %.cpp $(HEADERS)
+	$(CXX) -DSINGLE -c $(CXXFLAGS) $(INC) $< -o $@
+%_32.o: %.c $(HEADERS)
+	$(CC) -DSINGLE -c $(CFLAGS) $(INC) $< -o $@
+%_32.o: %.hip $(HEADERS)
+	$(HIPCC) -DSINGLE --device-c -c $(HIPCCFLAGS) $(INC) $< -o $@
+%.o: %.cpp $(HEADERS)
+	$(CXX) -c $(CXXFLAGS) $(INC) $< -o $@
+%.o: %.c $(HEADERS)
+	$(CC) -c $(CFLAGS) $(INC) $< -o $@
+%.o: %.hip $(HEADERS)
+	$(HIPCC) --device-c -c $(HIPCCFLAGS) $(INC) $< -o $@
+
+default: all
+
+# Build all, but run no tests. Note: CI currently uses this default...
+all: libtest internaltest examples
+
+internaltest: spreadtest fserieskertest
+
+# testers for the lib (does not execute)
+libtest: lib $(BINDIR)/rocfinufft2d1_test \
+	$(BINDIR)/rocfinufft2d2_test \
+	$(BINDIR)/rocfinufft2d1many_test \
+	$(BINDIR)/rocfinufft2d2many_test \
+	$(BINDIR)/rocfinufft2d1nupts_test \
+	$(BINDIR)/rocfinufft2d1_test_32 \
+	$(BINDIR)/rocfinufft2d2_test_32 \
+	$(BINDIR)/rocfinufft2d1many_test_32 \
+	$(BINDIR)/rocfinufft2d2many_test_32 \
+	$(BINDIR)/rocfinufft2d1nupts_test_32 \
+	$(BINDIR)/rocfinufft3d1_test \
+	$(BINDIR)/rocfinufft3d2_test \
+	$(BINDIR)/rocfinufft3d1_test_32 \
+	$(BINDIR)/rocfinufft3d2_test_32 \
+	$(BINDIR)/rocfinufft2d2api_test \
+	$(BINDIR)/rocfinufft2d2api_test_32 \
+	$(BINDIR)/rocfinufft1d1_test \
+	$(BINDIR)/rocfinufft1d2_test \
+	$(BINDIR)/rocfinufft1d1_test_32 \
+	$(BINDIR)/rocfinufft1d2_test_32
+
+# user-facing library...
+lib: $(STATICLIB) $(DYNAMICLIB)
+
+$(STATICLIB): $(ROCFINUFFTOBJS) $(ROCFINUFFTOBJS_64) $(ROCFINUFFTOBJS_32) $(CONTRIBOBJS)
+	mkdir -p lib-static
+	ar rcs $(STATICLIB) $^
+$(DYNAMICLIB): $(ROCFINUFFTOBJS) $(ROCFINUFFTOBJS_64) $(ROCFINUFFTOBJS_32) $(CONTRIBOBJS)
+	mkdir -p lib
+	$(HIPCC) -shared $(HIPCCFLAGS) $^ -o $(DYNAMICLIB) $(LIBS)
+
+# Cleanup and phony targets
+clean:
+	rm -f *.o
+	rm -f test/*.o
+	rm -f src/*.o
+	rm -f src/1d/*.o
+	rm -f src/2d/*.o
+	rm -f src/3d/*.o
+	rm -f contrib/*.o
+	rm -f examples/*.o
+	rm -rf $(BINDIR)
+	rm -rf lib
+	rm -rf lib-static
+
+.PHONY: default all libtest spreadtest clean
